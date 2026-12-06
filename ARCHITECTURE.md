@@ -108,3 +108,13 @@ The entire engine compiles with `CGO_ENABLED=0` using `modernc.org/sqlite`. It c
 - Automatically registers deterministic scalar SQL functions (`vec_cosine_similarity`, `vec_cosine_distance`, `vec_l2_distance`, `vec_length`, `vec_pack_f32`) on every `modernc.org/sqlite` connection opened via `store.OpenDB`.
 - Stores embeddings as compact Little-Endian IEEE 754 `float32` `BLOB` columns that replicate seamlessly across peers via the multi-table SQLite CDC trigger pipeline.
 
+### 2.7 Full WebSocket Data Tunneling (`ws-tunnel` / `hybrid`)
+- **Configurable `transport_mode` (`"swarm"`, `"ws-tunnel"`, `"hybrid"`)**:
+  - `"swarm"` (Default): Direct Hyperswarm TCP/UDP replication.
+  - `"ws-tunnel"`: Skips `SwarmManager`, `HyperDHT`, and UDP beacons; routes all replication traffic over outbound `wss://` (`WSTunnelClient` in [internal/p2p/ws_client.go](/internal/p2p/ws_client.go)) or zero-copy in-memory `InProcessHub` (`WSTunnelHub.AttachLocalPeer` in [internal/p2p/ws_relay_hub.go](/internal/p2p/ws_relay_hub.go)).
+  - `"hybrid"`: Runs Swarm and WebSocket tunneling concurrently, deduplicating active sessions by Curve25519 `PeerPubKey` (first-handshake-wins, preferring Swarm on tie).
+- **66-Byte Binary Framing & End-to-End `SecretStream`**:
+  - `TunnelConn` ([internal/p2p/ws_conn.go](/internal/p2p/ws_conn.go)) adapts multiplexed WebSocket binary frames (`Version | MsgType | SrcPubKey | DstPubKey | Payload`) to `net.Conn`, upgraded via `secretstream.Upgrade` (deterministic `isInitiator` via `bytes.Compare(localPK[:], remotePK[:]) < 0`) and gated by `ReplicationPolicy.IsAllowed` before entering `Replicator.HandleConnection`.
+- **Cloud Run Operational Constraints**:
+  - Ephemeral `/tmp` SQLite deployments on Cloud Run must enforce `--max-instances=1` and a deterministic `NodeID` to prevent split-brain Hypercore feed forks; on cold start, `Replicator.syncFeedToPeer` automatically streams full history from edge peers.
+

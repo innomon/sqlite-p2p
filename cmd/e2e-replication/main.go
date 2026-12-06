@@ -97,6 +97,9 @@ func main() {
 	allowPeersFlag := flag.String("allow-peer", "", "Comma-separated peer public keys (hex) to whitelist")
 	denyPeersFlag := flag.String("deny-peer", "", "Comma-separated peer public keys (hex) to blacklist")
 	gateConfigPath := flag.String("gate-config", "", "Path to replication gate JSON configuration file")
+	transportMode := flag.String("transport-mode", "", "Replication transport mode: swarm, ws-tunnel, or hybrid")
+	wsTunnelURL := flag.String("ws-tunnel-url", "", "WebSocket tunnel URL (e.g. wss://nyay.info/p2p-tunnel)")
+	wsAuthToken := flag.String("ws-auth-token", "", "Bearer auth token for WebSocket tunnel")
 	flag.Parse()
 
 	cfg := NodeConfig{
@@ -136,6 +139,22 @@ func main() {
 	}
 	if *peerAddr != "" {
 		cfg.PeerAddrs = append(cfg.PeerAddrs, *peerAddr)
+	}
+	if *transportMode != "" {
+		cfg.TransportMode = config.TransportMode(*transportMode)
+	}
+	if *wsTunnelURL != "" {
+		if cfg.WSTunnel == nil {
+			cfg.WSTunnel = &config.WSTunnelConfig{}
+		}
+		cfg.WSTunnel.Enabled = true
+		cfg.WSTunnel.TunnelURL = *wsTunnelURL
+	}
+	if *wsAuthToken != "" {
+		if cfg.WSTunnel == nil {
+			cfg.WSTunnel = &config.WSTunnelConfig{}
+		}
+		cfg.WSTunnel.AuthToken = *wsAuthToken
 	}
 
 	// Build replication gating policy if configured
@@ -214,7 +233,11 @@ func main() {
 		EnableCrypto:  cfg.EnableCrypto,
 		SwarmTopic:    topicHash,
 		SwarmPort:     cfg.SwarmPort,
+		CrossLANMode:  cfg.EffectiveCrossLANMode(),
+		TransportMode: cfg.EffectiveTransportMode(),
 		Bootstrap:     cfg.Bootstrap,
+		NostrRelay:    cfg.NostrRelay,
+		WSTunnel:      cfg.WSTunnel,
 		Policy:        replPolicy,
 		Logger:        logger,
 	})

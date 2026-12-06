@@ -167,8 +167,17 @@ All packages enforce >80% test coverage with 100% passing tests:
 
 ```bash
 # Run all tests with coverage
-go test -v -cover ./...
+CGO_ENABLED=0 go test -v -cover ./...
 ```
+
+---
+
+## WebSocket Data Tunneling (`ws-tunnel` / `hybrid`)
+
+For edge nodes behind strict NATs or Cloud Run deployments permitting only HTTPS/WSS (`port 443`), configure `transport_mode` (`"swarm"`, `"ws-tunnel"`, or `"hybrid"`) and `ws_tunnel` in `NodeConfig` / `EngineOptions`, or embed `p2p.NewWSTunnelHub(...)` on `/p2p-tunnel/{swarm_topic_hex}` and pass it via `EngineOptions.InProcessHub`.
+
+> [!IMPORTANT]
+> Cloud Run deployments using ephemeral `/tmp` storage must set `--max-instances=1` and a deterministic `NodeID` to prevent split-brain Hypercore feed forks. On cold start, edge peers automatically replay persisted changesets via `Replicator.syncFeedToPeer`.
 
 ---
 

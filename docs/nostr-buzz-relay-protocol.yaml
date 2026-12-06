@@ -48,6 +48,19 @@ channels:
       relayNotice:
         $ref: "#/components/messages/RelayNoticeMessage"
 
+  wsDataTunnel:
+    address: /p2p-tunnel/{swarm_topic_hex}
+    description: |
+      Full binary WebSocket data tunneling channel (`OpcodeBinary = 2`) for peers behind strict NATs
+      or serverless ingress (e.g., Google Cloud Run on port 443).
+      Validates 64-character lowercase hex `{swarm_topic_hex}` (returns HTTP 400 otherwise), optional
+      `Authorization: Bearer <token>`, `X-P2P-Peer-PubKey` (32-byte Curve25519 `secretstream` static key),
+      and optional NIP-42 (`kind: 22242`) challenge-response.
+      Each binary frame carries a fixed 66-byte header:
+        Version (1B = 0x01) | MsgType (1B) | SrcPubKey (32B) | DstPubKey (32B) | Payload (SecretStream bytes)
+      MsgTypes: 0x01 FramePeerAnnounce, 0x02 FrameStreamData, 0x03 FramePeerLeave,
+                0x04 FrameNIP42Challenge, 0x05 FrameNIP42Response.
+
 components:
   messages:
     ClientEventMessage:
