@@ -366,3 +366,91 @@ func TestWSTunnelHub_NIP42Auth(t *testing.T) {
 		t.Fatalf("write announce after NIP-42 auth failed: %v", err)
 	}
 }
+
+
+func TestWSTunnelHub_AttachLocalPeerAndDuplicateReplacement(t *testing.T) {
+	hub := NewWSTunnelHub(WSTunnelHubOptions{})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	var topic [32]byte
+	for i := range topic {
+		topic[i] = 0x11
+	}
+	topicHex := hex.EncodeToString(topic[:])
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/p2p-tunnel/" + topicHex
+
+	kpLocal, _ := secretstream.GenerateKeyPair()
+	kpRemote, _ := secretstream.GenerateKeyPair()
+
+	peerConnCh := make(chan net.Conn, 2)
+	closer, err := hub.AttachLocalPeer(topic, kpLocal.Public, func(conn net.Conn, remotePK [32]byte) {
+		if remotePK == kpRemote.Public {
+			peerConnCh <- conn
+		}
+	})
+	if err != nil {
+		t.Fatalf("AttachLocalPeer failed: %v", err)
+	}
+	defer closer.Close()
+
+	// Remote peer connects and announces
+	hdr := http.Header{
+		"X-P2P-Peer-PubKey": []string{hex.EncodeToString(kpRemote.Public[:])},
+	}
+	ws1, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("ws1 dial failed: %v", err)
+	}
+	annRaw, _ := EncodeTunnelFrame(TunnelFrame{
+		Version:   TunnelFrameVersion,
+		MsgType:   FramePeerAnnounce,
+		SrcPubKey: kpRemote.Public,
+	}, DefaultMaxTunnelFrameBytes)
+	if err := ws1.WriteMessage(websocket.BinaryMessage, annRaw); err != nil {
+		t.Fatalf("ws1 announce failed: %v", err)
+	}
+
+	// Local peer receives TunnelConn for kpRemote
+	var localConn net.Conn
+	select {
+	case localConn = <-peerConnCh:
+	case <-time.After(2 * time.Second):
+		t.Fatal("timed out waiting for AttachLocalPeer onPeer callback")
+	}
+	defer localConn.Close()
+
+	// Local -> Remote
+	if _, err := localConn.Write([]byte("from-inproc")); err != nil {
+		t.Fatalf("localConn.Write failed: %v", err)
+	}
+	// Remote should receive FramePeerAnnounce (from local) and/or FrameStreamData
+	_ = ws1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	var gotData bool
+	for i := 0; i < 3; i++ {
+		_, raw, err := ws1.ReadMessage()
+		if err != nil {
+			t.Fatalf("ws1 ReadMessage failed: %v", err)
+		}
+		f, _ := DecodeTunnelFrame(raw, DefaultMaxTunnelFrameBytes)
+		if f.MsgType == FrameStreamData && string(f.Payload) == "from-inproc" {
+			gotData = true
+			break
+		}
+	}
+	if !gotData {
+		t.Fatal("remote ws1 did not receive FrameStreamData from local AttachLocalPeer")
+	}
+
+	// Duplicate PeerPubKey reconnect evicts ws1 atomically
+	ws2, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("ws2 duplicate dial failed: %v", err)
+	}
+	defer ws2.Close()
+
+	_ = ws1.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, _, err := ws1.ReadMessage(); err == nil {
+		t.Fatal("expected stale ws1 to be closed on duplicate PeerPubKey reconnect")
+	}
+}

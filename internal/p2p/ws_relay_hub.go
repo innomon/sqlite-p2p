@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"context"
 	"crypto/rand"
 	"crypto/subtle"
 	"encoding/hex"
@@ -326,12 +327,152 @@ func (h *WSTunnelHub) routeFrame(sender *hubSession, frame TunnelFrame, raw []by
 	}
 }
 
-// localPeerSession is a placeholder for Task 2 (AttachLocalPeer).
-type localPeerSession struct{}
+// AttachLocalPeer attaches a co-located node directly to the hub in-memory without network serialization.
+func (h *WSTunnelHub) AttachLocalPeer(
+	topic [32]byte,
+	pubKey [32]byte,
+	onPeer func(conn net.Conn, remotePK [32]byte),
+) (io.Closer, error) {
+	ls := &localPeerSession{
+		hub:    h,
+		topic:  topic,
+		pubKey: pubKey,
+		onPeer: onPeer,
+		conns:  make(map[[32]byte]*TunnelConn),
+	}
+	sess := &hubSession{
+		topic:  topic,
+		pubKey: pubKey,
+		inproc: ls,
+		closed: make(chan struct{}),
+	}
+	ls.sess = sess
+	h.registerSession(sess)
 
-func (l *localPeerSession) deliverRaw(raw []byte) {}
-func (l *localPeerSession) closeAll()             {}
+	// Announce local peer to existing topic peers (which also triggers back-announcements).
+	if annRaw, err := EncodeTunnelFrame(TunnelFrame{
+		Version:   TunnelFrameVersion,
+		MsgType:   FramePeerAnnounce,
+		SrcPubKey: pubKey,
+	}, h.maxFrameBytes); err == nil {
+		h.routeFrame(sess, TunnelFrame{
+			Version:   TunnelFrameVersion,
+			MsgType:   FramePeerAnnounce,
+			SrcPubKey: pubKey,
+		}, annRaw)
+	}
+	return ls, nil
+}
 
-var _ io.Closer = (*localPeerSession)(nil)
+type localPeerSession struct {
+	hub    *WSTunnelHub
+	sess   *hubSession
+	topic  [32]byte
+	pubKey [32]byte
+	onPeer func(conn net.Conn, remotePK [32]byte)
 
-func (l *localPeerSession) Close() error { return nil }
+	mu     sync.Mutex
+	conns  map[[32]byte]*TunnelConn
+	closed bool
+}
+
+func (l *localPeerSession) getOrCreateConn(remotePK [32]byte) (*TunnelConn, bool) {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return nil, false
+	}
+	if c, ok := l.conns[remotePK]; ok {
+		l.mu.Unlock()
+		return c, false
+	}
+	c := NewTunnelConn(
+		l.pubKey,
+		remotePK,
+		l.hub.maxFrameBytes,
+		DefaultInboundQueueCap,
+		func(ctx context.Context, raw []byte) error {
+			select {
+			case <-ctx.Done():
+				return ctx.Err()
+			default:
+			}
+			frame, err := DecodeTunnelFrame(raw, l.hub.maxFrameBytes)
+			if err != nil {
+				return err
+			}
+			l.hub.routeFrame(l.sess, frame, raw)
+			return nil
+		},
+		func() {
+			l.mu.Lock()
+			delete(l.conns, remotePK)
+			l.mu.Unlock()
+		},
+	)
+	l.conns[remotePK] = c
+	l.mu.Unlock()
+	if l.onPeer != nil {
+		go l.onPeer(c, remotePK)
+	}
+	return c, true
+}
+
+func (l *localPeerSession) deliverRaw(raw []byte) {
+	frame, err := DecodeTunnelFrame(raw, l.hub.maxFrameBytes)
+	if err != nil {
+		return
+	}
+	switch frame.MsgType {
+	case FramePeerAnnounce:
+		l.getOrCreateConn(frame.SrcPubKey)
+	case FrameStreamData:
+		if c, _ := l.getOrCreateConn(frame.SrcPubKey); c != nil {
+			c.Deliver(frame.Payload)
+		}
+	case FramePeerLeave:
+		l.mu.Lock()
+		c := l.conns[frame.SrcPubKey]
+		delete(l.conns, frame.SrcPubKey)
+		l.mu.Unlock()
+		if c != nil {
+			_ = c.Close()
+		}
+	}
+}
+
+func (l *localPeerSession) closeAll() {
+	l.mu.Lock()
+	if l.closed {
+		l.mu.Unlock()
+		return
+	}
+	l.closed = true
+	toClose := make([]*TunnelConn, 0, len(l.conns))
+	for _, c := range l.conns {
+		toClose = append(toClose, c)
+	}
+	l.conns = make(map[[32]byte]*TunnelConn)
+	l.mu.Unlock()
+
+	for _, c := range toClose {
+		_ = c.Close()
+	}
+}
+
+func (l *localPeerSession) Close() error {
+	if leaveRaw, err := EncodeTunnelFrame(TunnelFrame{
+		Version:   TunnelFrameVersion,
+		MsgType:   FramePeerLeave,
+		SrcPubKey: l.pubKey,
+	}, l.hub.maxFrameBytes); err == nil {
+		l.hub.routeFrame(l.sess, TunnelFrame{
+			Version:   TunnelFrameVersion,
+			MsgType:   FramePeerLeave,
+			SrcPubKey: l.pubKey,
+		}, leaveRaw)
+	} else {
+		l.hub.removeSession(l.sess)
+	}
+	return nil
+}
