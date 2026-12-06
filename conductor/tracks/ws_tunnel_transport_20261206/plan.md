@@ -19,10 +19,10 @@
 - [x] Task: Conductor - User Manual Verification 'Phase 2: Binary Framing & TunnelConn' (Protocol in workflow.md)
 
 ## Phase 3: Embeddable `WSTunnelHub` & `InProcessHub` (`internal/p2p/ws_relay_hub.go`)
-- [~] Task: Implement `WSTunnelHub` HTTP handler, authentication, and anti-spoofing
-    - [ ] Write failing tests in `internal/p2p/ws_transport_test.go` for `/p2p-tunnel/{swarm_topic_hex}` validation (`HTTP 400` on invalid topic), `Authorization: Bearer` rejection/acceptance, optional NIP-42 `kind: 22242` challenge-response, and dropping frames whose `SrcPubKey` mismatches `X-P2P-Peer-PubKey`.
-    - [ ] Implement `WSTunnelHub.ServeHTTP` using `github.com/gorilla/websocket` in `internal/p2p/ws_relay_hub.go`.
-- [ ] Task: Implement `AttachLocalPeer` and duplicate-peer session replacement
+- [x] Task: Implement `WSTunnelHub` HTTP handler, authentication, and anti-spoofing (eac76a3)
+    - [x] Write failing tests in `internal/p2p/ws_transport_test.go` for `/p2p-tunnel/{swarm_topic_hex}` validation (`HTTP 400` on invalid topic), `Authorization: Bearer` rejection/acceptance, optional NIP-42 `kind: 22242` challenge-response, and dropping frames whose `SrcPubKey` mismatches `X-P2P-Peer-PubKey`.
+    - [x] Implement `WSTunnelHub.ServeHTTP` using `github.com/gorilla/websocket` in `internal/p2p/ws_relay_hub.go`.
+- [~] Task: Implement `AttachLocalPeer` and duplicate-peer session replacement
     - [ ] Write failing tests in `internal/p2p/ws_transport_test.go` for in-process `AttachLocalPeer` frame routing between local and remote peers, `FramePeerAnnounce`/`FramePeerLeave` broadcast, and atomic stale-socket eviction on duplicate `PeerPubKey` reconnect.
     - [ ] Implement `AttachLocalPeer` and concurrency-safe topic/peer routing in `internal/p2p/ws_relay_hub.go`.
 - [ ] Task: Conductor - User Manual Verification 'Phase 3: Embeddable WSTunnelHub & InProcessHub' (Protocol in workflow.md)
