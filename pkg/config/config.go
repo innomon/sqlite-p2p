@@ -28,7 +28,73 @@ const (
 	DefaultNostrAnnounceIntervalSec = 15
 	// DefaultNostrTimeoutSec is the default WebSocket/HTTP operation timeout in seconds for the Nostr discovery client.
 	DefaultNostrTimeoutSec = 10
+
+	// DefaultWSPingIntervalSec is the default WebSocket keepalive ping interval in seconds.
+	DefaultWSPingIntervalSec = 25
+	// DefaultWSReconnectInitialMs is the default initial reconnect backoff in milliseconds.
+	DefaultWSReconnectInitialMs = 500
+	// DefaultWSReconnectMaxMs is the default maximum reconnect backoff in milliseconds.
+	DefaultWSReconnectMaxMs = 30000
+	// DefaultWSMaxFrameBytes is the default maximum WebSocket binary frame size (4 MiB).
+	DefaultWSMaxFrameBytes = 4 * 1024 * 1024
 )
+
+// TransportMode defines how Hypercore/Changeset replication bytes are carried between peers.
+type TransportMode string
+
+const (
+	// TransportSwarm uses direct Hyperswarm TCP/UDP connections (default, backwards-compatible).
+	TransportSwarm TransportMode = "swarm"
+	// TransportWSTunnel routes all replication streams over WebSocket tunnels (wss:// or in-process).
+	TransportWSTunnel TransportMode = "ws-tunnel"
+	// TransportHybrid runs both Swarm and WSTunnel concurrently, deduplicating peers by Curve25519 SecretStream pubkey.
+	TransportHybrid TransportMode = "hybrid"
+)
+
+// WSTunnelConfig configures full binary data tunneling over WebSockets.
+type WSTunnelConfig struct {
+	Enabled            bool     `json:"enabled" yaml:"enabled"`
+	TunnelURL          string   `json:"tunnel_url" yaml:"tunnel_url"`
+	FallbackURLs       []string `json:"fallback_urls,omitempty" yaml:"fallback_urls,omitempty"`
+	AuthToken          string   `json:"auth_token,omitempty" yaml:"auth_token,omitempty"`
+	UseNIP42Auth       bool     `json:"use_nip42_auth" yaml:"use_nip42_auth"`
+	PingIntervalSec    int      `json:"ping_interval_sec,omitempty" yaml:"ping_interval_sec,omitempty"`
+	ReconnectInitialMs int      `json:"reconnect_initial_ms,omitempty" yaml:"reconnect_initial_ms,omitempty"`
+	ReconnectMaxMs     int      `json:"reconnect_max_ms,omitempty" yaml:"reconnect_max_ms,omitempty"`
+	MaxFrameBytes      int      `json:"max_frame_bytes,omitempty" yaml:"max_frame_bytes,omitempty"`
+}
+
+// EffectivePingIntervalSec returns PingIntervalSec or DefaultWSPingIntervalSec if unset.
+func (w *WSTunnelConfig) EffectivePingIntervalSec() int {
+	if w == nil || w.PingIntervalSec <= 0 {
+		return DefaultWSPingIntervalSec
+	}
+	return w.PingIntervalSec
+}
+
+// EffectiveReconnectInitialMs returns ReconnectInitialMs or DefaultWSReconnectInitialMs if unset.
+func (w *WSTunnelConfig) EffectiveReconnectInitialMs() int {
+	if w == nil || w.ReconnectInitialMs <= 0 {
+		return DefaultWSReconnectInitialMs
+	}
+	return w.ReconnectInitialMs
+}
+
+// EffectiveReconnectMaxMs returns ReconnectMaxMs or DefaultWSReconnectMaxMs if unset.
+func (w *WSTunnelConfig) EffectiveReconnectMaxMs() int {
+	if w == nil || w.ReconnectMaxMs <= 0 {
+		return DefaultWSReconnectMaxMs
+	}
+	return w.ReconnectMaxMs
+}
+
+// EffectiveMaxFrameBytes returns MaxFrameBytes or DefaultWSMaxFrameBytes if unset.
+func (w *WSTunnelConfig) EffectiveMaxFrameBytes() int {
+	if w == nil || w.MaxFrameBytes <= 0 {
+		return DefaultWSMaxFrameBytes
+	}
+	return w.MaxFrameBytes
+}
 
 // NostrRelayConfig configures the Nostr wss:// peer discovery relay client.
 type NostrRelayConfig struct {
@@ -84,9 +150,11 @@ type NodeConfig struct {
 	SwarmTopic    string            `json:"swarm_topic" yaml:"swarm_topic"`
 	SwarmPort     int               `json:"swarm_port" yaml:"swarm_port"`
 	CrossLANMode  CrossLANMode      `json:"cross_lan_mode,omitempty" yaml:"cross_lan_mode,omitempty"`
+	TransportMode TransportMode     `json:"transport_mode,omitempty" yaml:"transport_mode,omitempty"`
 	Bootstrap     []string          `json:"bootstrap" yaml:"bootstrap"`
 	PeerAddrs     []string          `json:"peer_addrs" yaml:"peer_addrs"`
 	NostrRelay    *NostrRelayConfig `json:"nostr_relay,omitempty" yaml:"nostr_relay,omitempty"`
+	WSTunnel      *WSTunnelConfig   `json:"ws_tunnel,omitempty" yaml:"ws_tunnel,omitempty"`
 	DBPath        string            `json:"db_path" yaml:"db_path"`
 	DefaultTable  string            `json:"default_table,omitempty" yaml:"default_table,omitempty"`
 	IncludeTables []string          `json:"include_tables,omitempty" yaml:"include_tables,omitempty"`
@@ -109,7 +177,19 @@ func (c *NodeConfig) EffectiveCrossLANMode() CrossLANMode {
 	return mode
 }
 
-// Validate checks that CrossLANMode and NostrRelayConfig settings are valid and consistent.
+// EffectiveTransportMode returns the normalized TransportMode, defaulting to TransportSwarm when empty.
+func (c *NodeConfig) EffectiveTransportMode() TransportMode {
+	if c == nil {
+		return TransportSwarm
+	}
+	mode := TransportMode(strings.ToLower(strings.TrimSpace(string(c.TransportMode))))
+	if mode == "" {
+		return TransportSwarm
+	}
+	return mode
+}
+
+// Validate checks that CrossLANMode, TransportMode, NostrRelayConfig, and WSTunnelConfig settings are valid and consistent.
 func (c *NodeConfig) Validate() error {
 	if c == nil {
 		return nil
@@ -117,14 +197,25 @@ func (c *NodeConfig) Validate() error {
 	mode := c.EffectiveCrossLANMode()
 	switch mode {
 	case CrossLANDHT, CrossLANNone:
-		return nil
 	case CrossLANNostr, CrossLANBoth:
 		if c.NostrRelay == nil || len(c.NostrRelay.EffectiveRelayURLs()) == 0 {
 			return errors.New("nostr_relay.url is required when cross_lan_mode is 'nostr' or 'both'")
 		}
-		return nil
 	default:
 		return fmt.Errorf("invalid cross_lan_mode %q: must be one of 'dht', 'nostr', 'both', or 'none'", c.CrossLANMode)
+	}
+
+	tMode := c.EffectiveTransportMode()
+	switch tMode {
+	case TransportSwarm:
+		return nil
+	case TransportWSTunnel, TransportHybrid:
+		if c.WSTunnel == nil || strings.TrimSpace(c.WSTunnel.TunnelURL) == "" {
+			return errors.New("ws_tunnel.tunnel_url is required when transport_mode is 'ws-tunnel' or 'hybrid'")
+		}
+		return nil
+	default:
+		return fmt.Errorf("invalid transport_mode %q: must be one of 'swarm', 'ws-tunnel', or 'hybrid'", c.TransportMode)
 	}
 }
 

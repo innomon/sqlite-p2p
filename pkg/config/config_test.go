@@ -232,3 +232,112 @@ func TestCrossLANModeDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("expected valid 'none' mode config, got: %v", err)
 	}
 }
+
+
+func TestTransportModeAndWSTunnelConfig(t *testing.T) {
+	jsonStr := `{
+		"node_id": "edge-pi4",
+		"swarm_topic": "test-topic",
+		"transport_mode": "ws-tunnel",
+		"ws_tunnel": {
+			"enabled": true,
+			"tunnel_url": "wss://nyay.info/p2p-tunnel",
+			"fallback_urls": ["wss://backup.nyay.info/p2p-tunnel"],
+			"auth_token": "bearer-secret",
+			"use_nip42_auth": true,
+			"ping_interval_sec": 20,
+			"reconnect_initial_ms": 250,
+			"reconnect_max_ms": 15000,
+			"max_frame_bytes": 1048576
+		}
+	}`
+
+	cfg, err := config.LoadConfig(strings.NewReader(jsonStr))
+	if err != nil {
+		t.Fatalf("LoadConfig failed: %v", err)
+	}
+	if cfg.EffectiveTransportMode() != config.TransportWSTunnel {
+		t.Errorf("expected EffectiveTransportMode %q, got %q", config.TransportWSTunnel, cfg.EffectiveTransportMode())
+	}
+	if cfg.WSTunnel == nil {
+		t.Fatal("expected non-nil WSTunnel config")
+	}
+	if !cfg.WSTunnel.Enabled || cfg.WSTunnel.TunnelURL != "wss://nyay.info/p2p-tunnel" {
+		t.Errorf("unexpected WSTunnel config: %+v", cfg.WSTunnel)
+	}
+	if len(cfg.WSTunnel.FallbackURLs) != 1 || cfg.WSTunnel.FallbackURLs[0] != "wss://backup.nyay.info/p2p-tunnel" {
+		t.Errorf("unexpected FallbackURLs: %v", cfg.WSTunnel.FallbackURLs)
+	}
+	if cfg.WSTunnel.AuthToken != "bearer-secret" || !cfg.WSTunnel.UseNIP42Auth {
+		t.Errorf("unexpected auth settings: %+v", cfg.WSTunnel)
+	}
+	if cfg.WSTunnel.EffectivePingIntervalSec() != 20 {
+		t.Errorf("expected PingIntervalSec 20, got %d", cfg.WSTunnel.EffectivePingIntervalSec())
+	}
+	if cfg.WSTunnel.EffectiveReconnectInitialMs() != 250 {
+		t.Errorf("expected ReconnectInitialMs 250, got %d", cfg.WSTunnel.EffectiveReconnectInitialMs())
+	}
+	if cfg.WSTunnel.EffectiveReconnectMaxMs() != 15000 {
+		t.Errorf("expected ReconnectMaxMs 15000, got %d", cfg.WSTunnel.EffectiveReconnectMaxMs())
+	}
+	if cfg.WSTunnel.EffectiveMaxFrameBytes() != 1048576 {
+		t.Errorf("expected MaxFrameBytes 1048576, got %d", cfg.WSTunnel.EffectiveMaxFrameBytes())
+	}
+	if err := cfg.Validate(); err != nil {
+		t.Fatalf("expected valid ws-tunnel config, got: %v", err)
+	}
+}
+
+func TestTransportModeDefaultsAndValidation(t *testing.T) {
+	var nilCfg *config.NodeConfig
+	if nilCfg.EffectiveTransportMode() != config.TransportSwarm {
+		t.Errorf("expected nil config EffectiveTransportMode %q, got %q", config.TransportSwarm, nilCfg.EffectiveTransportMode())
+	}
+
+	emptyCfg := &config.NodeConfig{}
+	if emptyCfg.EffectiveTransportMode() != config.TransportSwarm {
+		t.Errorf("expected empty config EffectiveTransportMode %q, got %q", config.TransportSwarm, emptyCfg.EffectiveTransportMode())
+	}
+	if err := emptyCfg.Validate(); err != nil {
+		t.Fatalf("expected empty config to be valid, got: %v", err)
+	}
+
+	var nilWS *config.WSTunnelConfig
+	if nilWS.EffectivePingIntervalSec() != config.DefaultWSPingIntervalSec {
+		t.Errorf("expected default ping %d, got %d", config.DefaultWSPingIntervalSec, nilWS.EffectivePingIntervalSec())
+	}
+	if nilWS.EffectiveReconnectInitialMs() != config.DefaultWSReconnectInitialMs {
+		t.Errorf("expected default reconnect initial %d, got %d", config.DefaultWSReconnectInitialMs, nilWS.EffectiveReconnectInitialMs())
+	}
+	if nilWS.EffectiveReconnectMaxMs() != config.DefaultWSReconnectMaxMs {
+		t.Errorf("expected default reconnect max %d, got %d", config.DefaultWSReconnectMaxMs, nilWS.EffectiveReconnectMaxMs())
+	}
+	if nilWS.EffectiveMaxFrameBytes() != config.DefaultWSMaxFrameBytes {
+		t.Errorf("expected default max frame bytes %d, got %d", config.DefaultWSMaxFrameBytes, nilWS.EffectiveMaxFrameBytes())
+	}
+
+	// Normalization
+	upper := &config.NodeConfig{TransportMode: "  HYBRID  ", WSTunnel: &config.WSTunnelConfig{TunnelURL: "wss://nyay.info/p2p-tunnel"}}
+	if upper.EffectiveTransportMode() != config.TransportHybrid {
+		t.Errorf("expected normalized hybrid, got %q", upper.EffectiveTransportMode())
+	}
+	if err := upper.Validate(); err != nil {
+		t.Fatalf("expected valid hybrid config, got: %v", err)
+	}
+
+	// Invalid mode
+	badMode := &config.NodeConfig{TransportMode: "carrier-pigeon"}
+	if err := badMode.Validate(); err == nil {
+		t.Fatal("expected validation error for invalid transport_mode")
+	}
+
+	// Missing TunnelURL in ws-tunnel or hybrid
+	missingTunnel := &config.NodeConfig{TransportMode: config.TransportWSTunnel}
+	if err := missingTunnel.Validate(); err == nil {
+		t.Fatal("expected validation error when transport_mode is ws-tunnel and ws_tunnel.tunnel_url is empty")
+	}
+	missingHybridURL := &config.NodeConfig{TransportMode: config.TransportHybrid, WSTunnel: &config.WSTunnelConfig{}}
+	if err := missingHybridURL.Validate(); err == nil {
+		t.Fatal("expected validation error when transport_mode is hybrid and ws_tunnel.tunnel_url is empty")
+	}
+}
