@@ -28,10 +28,10 @@
 - [x] Task: Conductor - User Manual Verification 'Phase 3: Embeddable WSTunnelHub & InProcessHub' (Protocol in workflow.md)
 
 ## Phase 4: Outbound `WSTunnelClient` & Engine Integration (`internal/p2p/ws_client.go`, `pkg/p2p/engine.go`)
-- [~] Task: Implement `WSTunnelClient` with keepalives, backoff, and fallback URLs
-    - [ ] Write failing tests in `internal/p2p/ws_transport_test.go` for outbound dial, `FramePeerAnnounce` on connect, `FramePeerLeave` on close, Ping/Pong `PongWait` timeout detection, jittered exponential backoff reconnect after forced `1000`/`1006` disconnect, and fallback URL rotation.
-    - [ ] Implement `WSTunnelClient` in `internal/p2p/ws_client.go`.
-- [ ] Task: Integrate WebSocket tunnel & hybrid deduplication into `pkg/p2p/engine.go`
+- [x] Task: Implement `WSTunnelClient` with keepalives, backoff, and fallback URLs (0a9b2e5)
+    - [x] Write failing tests in `internal/p2p/ws_transport_test.go` for outbound dial, `FramePeerAnnounce` on connect, `FramePeerLeave` on close, Ping/Pong `PongWait` timeout detection, jittered exponential backoff reconnect after forced `1000`/`1006` disconnect, and fallback URL rotation.
+    - [x] Implement `WSTunnelClient` in `internal/p2p/ws_client.go`.
+- [~] Task: Integrate WebSocket tunnel & hybrid deduplication into `pkg/p2p/engine.go`
     - [ ] Write failing tests in `pkg/p2p/engine_test.go` for: (1) `"ws-tunnel"` skipping `SwarmManager`/DHT/UDP beacon and using `secretstream.KeyPair`, (2) deterministic `isInitiator` (`bytes.Compare`) + `secretstream.Upgrade` + `ReplicationPolicy.IsAllowed` gating, (3) `"hybrid"` first-handshake-wins deduplication (preferring Swarm on tie), and (4) `Engine.Policy()`, `SetPolicy()`, `DisconnectPeer()`, and `EvictDisallowed()` over tunnel sessions.
     - [ ] Wire `WSTunnelClient` / `InProcessHub` lifecycle, `secretstream.Upgrade` peer handler, policy enforcement, and hybrid deduplication into `pkg/p2p/engine.go`.
 - [ ] Task: Conductor - User Manual Verification 'Phase 4: Outbound WSTunnelClient & Engine Integration' (Protocol in workflow.md)
