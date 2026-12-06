@@ -28,3 +28,8 @@ All completed tracks have been archived to [conductor/archive/](./archive/).
 - [x] [Peer Feed Broadcast Sync & Structured JSON Logging](./archive/sync_logging_20260920/index.md) (Status: Complete)
 - [x] [Pure Go Pear P2P Swarm & Replication Engine](./archive/pear_p2p_engine_20260920/index.md) (Status: Complete)
 - [x] [Core SQLite crm_store Engine, Changeset Capture & CLI Foundation](./archive/core_sqlite_cli_20260918/index.md) (Status: Complete)
+
+---
+
+- [ ] **Track: Implement Full WebSocket Data Tunneling (ws-tunnel / hybrid transport modes and embeddable WSTunnelHub) per sqlite-p2p-websocket-tunneling-spec.md**
+*Link: [./tracks/ws_tunnel_transport_20261206/](./tracks/ws_tunnel_transport_20261206/)*

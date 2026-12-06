@@ -1,0 +1,8 @@
+{
+  "track_id": "ws_tunnel_transport_20261206",
+  "type": "feature",
+  "status": "new",
+  "created_at": "2026-12-06T03:17:03Z",
+  "updated_at": "2026-12-06T03:17:03Z",
+  "description": "Implement Full WebSocket Data Tunneling (ws-tunnel / hybrid transport modes and embeddable WSTunnelHub) per sqlite-p2p-websocket-tunneling-spec.md"
+}
