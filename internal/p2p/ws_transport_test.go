@@ -3,9 +3,17 @@ package p2p
 import (
 	"bytes"
 	"context"
+	"encoding/hex"
+	"encoding/json"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/gorilla/websocket"
+	"go-pear/pkg/secretstream"
 )
 
 func TestTunnelFrameEncodeDecode(t *testing.T) {
@@ -194,5 +202,167 @@ func TestTunnelConn_DeadlinesAndOverflow(t *testing.T) {
 	}
 	if conn.Deliver([]byte("3")) {
 		t.Fatal("expected third Deliver to overflow and close conn")
+	}
+}
+
+
+func TestWSTunnelHub_ValidationAuthAndAntiSpoofing(t *testing.T) {
+	hub := NewWSTunnelHub(WSTunnelHubOptions{
+		AuthToken: "secret-bearer",
+	})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	// 1. Invalid topic returns HTTP 400
+	resp, err := http.Get(srv.URL + "/p2p-tunnel/not-a-valid-topic")
+	if err != nil {
+		t.Fatalf("http.Get failed: %v", err)
+	}
+	resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest {
+		t.Fatalf("expected 400 for invalid topic, got %d", resp.StatusCode)
+	}
+
+	topicHex := strings.Repeat("ab", 32)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/p2p-tunnel/" + topicHex
+
+	kpA, _ := secretstream.GenerateKeyPair()
+	kpB, _ := secretstream.GenerateKeyPair()
+	var spoofedPK [32]byte
+	spoofedPK[0] = 0xDE
+
+	// 2. Bad Bearer token returns 401
+	badHdr := http.Header{
+		"Authorization":    []string{"Bearer wrong-token"},
+		"X-P2P-Peer-PubKey": []string{hex.EncodeToString(kpA.Public[:])},
+	}
+	_, httpResp, err := websocket.DefaultDialer.Dial(wsURL, badHdr)
+	if err == nil {
+		t.Fatal("expected dial with wrong bearer token to fail")
+	}
+	if httpResp == nil || httpResp.StatusCode != http.StatusUnauthorized {
+		t.Fatalf("expected 401 Unauthorized, got %+v", httpResp)
+	}
+
+	// 3. Valid Bearer connects and routes FrameStreamData, dropping spoofed SrcPubKey
+	hdrA := http.Header{
+		"Authorization":    []string{"Bearer secret-bearer"},
+		"X-P2P-Peer-PubKey": []string{hex.EncodeToString(kpA.Public[:])},
+	}
+	hdrB := http.Header{
+		"Authorization":    []string{"Bearer secret-bearer"},
+		"X-P2P-Peer-PubKey": []string{hex.EncodeToString(kpB.Public[:])},
+	}
+	connA, _, err := websocket.DefaultDialer.Dial(wsURL, hdrA)
+	if err != nil {
+		t.Fatalf("dial A failed: %v", err)
+	}
+	defer connA.Close()
+
+	connB, _, err := websocket.DefaultDialer.Dial(wsURL, hdrB)
+	if err != nil {
+		t.Fatalf("dial B failed: %v", err)
+	}
+	defer connB.Close()
+
+	// Send spoofed FrameStreamData from A (Src = spoofedPK != kpA.Public) -> must be dropped
+	spoofRaw, _ := EncodeTunnelFrame(TunnelFrame{
+		Version:   TunnelFrameVersion,
+		MsgType:   FrameStreamData,
+		SrcPubKey: spoofedPK,
+		DstPubKey: kpB.Public,
+		Payload:   []byte("spoofed"),
+	}, DefaultMaxTunnelFrameBytes)
+	if err := connA.WriteMessage(websocket.BinaryMessage, spoofRaw); err != nil {
+		t.Fatalf("write spoofed failed: %v", err)
+	}
+
+	// Send valid FrameStreamData from A -> B
+	validRaw, _ := EncodeTunnelFrame(TunnelFrame{
+		Version:   TunnelFrameVersion,
+		MsgType:   FrameStreamData,
+		SrcPubKey: kpA.Public,
+		DstPubKey: kpB.Public,
+		Payload:   []byte("authentic"),
+	}, DefaultMaxTunnelFrameBytes)
+	if err := connA.WriteMessage(websocket.BinaryMessage, validRaw); err != nil {
+		t.Fatalf("write valid failed: %v", err)
+	}
+
+	_ = connB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, gotRaw, err := connB.ReadMessage()
+	if err != nil {
+		t.Fatalf("connB ReadMessage failed: %v", err)
+	}
+	gotFrame, err := DecodeTunnelFrame(gotRaw, DefaultMaxTunnelFrameBytes)
+	if err != nil {
+		t.Fatalf("DecodeTunnelFrame failed: %v", err)
+	}
+	if string(gotFrame.Payload) != "authentic" || gotFrame.SrcPubKey != kpA.Public {
+		t.Fatalf("expected authentic frame from A, got %+v", gotFrame)
+	}
+}
+
+func TestWSTunnelHub_NIP42Auth(t *testing.T) {
+	hub := NewWSTunnelHub(WSTunnelHubOptions{
+		RequireNIP42: true,
+	})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	topicHex := strings.Repeat("cd", 32)
+	wsURL := "ws" + strings.TrimPrefix(srv.URL, "http") + "/p2p-tunnel/" + topicHex
+	kp, _ := secretstream.GenerateKeyPair()
+
+	hdr := http.Header{
+		"X-P2P-Peer-PubKey": []string{hex.EncodeToString(kp.Public[:])},
+	}
+	conn, _, err := websocket.DefaultDialer.Dial(wsURL, hdr)
+	if err != nil {
+		t.Fatalf("dial failed: %v", err)
+	}
+	defer conn.Close()
+
+	// Expect FrameNIP42Challenge (0x04)
+	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
+	_, raw, err := conn.ReadMessage()
+	if err != nil {
+		t.Fatalf("expected NIP-42 challenge frame, got: %v", err)
+	}
+	chFrame, err := DecodeTunnelFrame(raw, DefaultMaxTunnelFrameBytes)
+	if err != nil || chFrame.MsgType != FrameNIP42Challenge {
+		t.Fatalf("expected FrameNIP42Challenge, got %+v err=%v", chFrame, err)
+	}
+	var chPayload struct {
+		Challenge string `json:"challenge"`
+	}
+	if err := json.Unmarshal(chFrame.Payload, &chPayload); err != nil || chPayload.Challenge == "" {
+		t.Fatalf("invalid challenge payload: %s err=%v", chFrame.Payload, err)
+	}
+
+	// Sign and send valid NIP-42 kind:22242 event
+	ev, err := BuildAuthEvent(kp, wsURL, chPayload.Challenge, time.Now())
+	if err != nil {
+		t.Fatalf("BuildAuthEvent failed: %v", err)
+	}
+	evBytes, _ := json.Marshal(ev)
+	respRaw, _ := EncodeTunnelFrame(TunnelFrame{
+		Version:   TunnelFrameVersion,
+		MsgType:   FrameNIP42Response,
+		SrcPubKey: kp.Public,
+		Payload:   evBytes,
+	}, DefaultMaxTunnelFrameBytes)
+	if err := conn.WriteMessage(websocket.BinaryMessage, respRaw); err != nil {
+		t.Fatalf("write NIP-42 response failed: %v", err)
+	}
+
+	// Send FramePeerAnnounce after auth -> connection stays open
+	annRaw, _ := EncodeTunnelFrame(TunnelFrame{
+		Version:   TunnelFrameVersion,
+		MsgType:   FramePeerAnnounce,
+		SrcPubKey: kp.Public,
+	}, DefaultMaxTunnelFrameBytes)
+	if err := conn.WriteMessage(websocket.BinaryMessage, annRaw); err != nil {
+		t.Fatalf("write announce after NIP-42 auth failed: %v", err)
 	}
 }
