@@ -27,17 +27,17 @@
     - [x] Implement `AttachLocalPeer` and concurrency-safe topic/peer routing in `internal/p2p/ws_relay_hub.go`.
 - [x] Task: Conductor - User Manual Verification 'Phase 3: Embeddable WSTunnelHub & InProcessHub' (Protocol in workflow.md)
 
-## Phase 4: Outbound `WSTunnelClient` & Engine Integration (`internal/p2p/ws_client.go`, `pkg/p2p/engine.go`)
+## Phase 4: Outbound `WSTunnelClient` & Engine Integration (`internal/p2p/ws_client.go`, `pkg/p2p/engine.go`) [checkpoint: 3384001]
 - [x] Task: Implement `WSTunnelClient` with keepalives, backoff, and fallback URLs (0a9b2e5)
     - [x] Write failing tests in `internal/p2p/ws_transport_test.go` for outbound dial, `FramePeerAnnounce` on connect, `FramePeerLeave` on close, Ping/Pong `PongWait` timeout detection, jittered exponential backoff reconnect after forced `1000`/`1006` disconnect, and fallback URL rotation.
     - [x] Implement `WSTunnelClient` in `internal/p2p/ws_client.go`.
 - [x] Task: Integrate WebSocket tunnel & hybrid deduplication into `pkg/p2p/engine.go` (c395871)
     - [x] Write failing tests in `pkg/p2p/engine_test.go` for: (1) `"ws-tunnel"` skipping `SwarmManager`/DHT/UDP beacon and using `secretstream.KeyPair`, (2) deterministic `isInitiator` (`bytes.Compare`) + `secretstream.Upgrade` + `ReplicationPolicy.IsAllowed` gating, (3) `"hybrid"` first-handshake-wins deduplication (preferring Swarm on tie), and (4) `Engine.Policy()`, `SetPolicy()`, `DisconnectPeer()`, and `EvictDisallowed()` over tunnel sessions.
     - [x] Wire `WSTunnelClient` / `InProcessHub` lifecycle, `secretstream.Upgrade` peer handler, policy enforcement, and hybrid deduplication into `pkg/p2p/engine.go`.
-- [ ] Task: Conductor - User Manual Verification 'Phase 4: Outbound WSTunnelClient & Engine Integration' (Protocol in workflow.md)
+- [x] Task: Conductor - User Manual Verification 'Phase 4: Outbound WSTunnelClient & Engine Integration' (Protocol in workflow.md)
 
 ## Phase 5: End-to-End Verification, Tooling & Documentation
-- [ ] Task: Implement E2E test suite (`tests/ws_tunnel_e2e_test.go`) and verify coverage gates
+- [~] Task: Implement E2E test suite (`tests/ws_tunnel_e2e_test.go`) and verify coverage gates
     - [ ] Write E2E tests covering: (1) Swarm-disabled `TransportWSTunnel` relational + KV sync, (2) co-located `InProcessHub` + remote `WSTunnelClient` bidirectional sync + LWW resolution, (3) mid-sync forced disconnect & reconnect convergence, (4) simulated Cloud Run cold-start DB/feed wipe & recovery, and (5) unauthorized Bearer/NIP-42/blacklisted peer rejection.
     - [ ] Run `CGO_ENABLED=0 go test -race -v -cover ./...` and confirm >80% coverage across new and modified packages.
 - [ ] Task: Update protocol docs, operational guides, and E2E CLI
