@@ -1,6 +1,7 @@
 package p2p
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"encoding/hex"
@@ -23,6 +24,17 @@ import (
 	"sqlite-p2p/internal/store"
 	"sqlite-p2p/pkg/config"
 )
+
+// WSTunnelHub is an embeddable WebSocket binary frame broker for /p2p-tunnel/{swarm_topic_hex}.
+type WSTunnelHub = internalp2p.WSTunnelHub
+
+// WSTunnelHubOptions configures an embeddable WSTunnelHub server broker.
+type WSTunnelHubOptions = internalp2p.WSTunnelHubOptions
+
+// NewWSTunnelHub creates a new embeddable WSTunnelHub instance.
+func NewWSTunnelHub(opts WSTunnelHubOptions) *WSTunnelHub {
+	return internalp2p.NewWSTunnelHub(opts)
+}
 
 // TunnelHub allows a co-located server (e.g., Cloud Run binary hosting Buzz Relay)
 // to attach an Engine directly in-memory without opening an external WebSocket.
@@ -83,15 +95,20 @@ type Engine struct {
 	feed          *internalp2p.ChangesetFeed
 	replicator    *internalp2p.Replicator
 	swarm          *internalp2p.SwarmManager
+	wsClient       *internalp2p.WSTunnelClient
+	inprocCloser   io.Closer
+	keyPair        *secretstream.KeyPair
 	crossLANDisc   internalp2p.CrossLANDiscoveryClient
 	nostrDiscovery *internalp2p.NostrDiscoveryClient
 	crossLANMode   config.CrossLANMode
 	transportMode  config.TransportMode
-	policy        *policy.ReplicationPolicy
-	keys          *crypto.KeyRegistry
-	beaconCancel  context.CancelFunc
-	logger        *slog.Logger
-	mu            sync.RWMutex
+	policy         *policy.ReplicationPolicy
+	keys           *crypto.KeyRegistry
+	beaconCancel   context.CancelFunc
+	logger         *slog.Logger
+	tunnelMu       sync.Mutex
+	tunnelPeers    map[[32]byte]*secretstream.Conn
+	mu             sync.RWMutex
 }
 
 // OpenEngine initializes and returns an Engine instance.
@@ -161,6 +178,7 @@ func OpenEngine(opts EngineOptions) (*Engine, error) {
 		policy:        opts.Policy,
 		crossLANMode:  crossMode,
 		transportMode: transportMode,
+		tunnelPeers:   make(map[[32]byte]*secretstream.Conn),
 	}
 
 	// Initialize P2P replication if a cluster topic is specified
@@ -217,90 +235,142 @@ func OpenEngine(opts EngineOptions) (*Engine, error) {
 		_, _ = replEngine.SeedFromRepository(context.Background())
 		replEngine.StartCDCPoller(opts.CDCInterval)
 
-		swarmMgr, err := internalp2p.NewSwarmManager(internalp2p.SwarmManagerOptions{
-			Port:      opts.SwarmPort,
-			Bootstrap: effectiveBootstrap,
-			KeyPair:   opts.KeyPair,
-			Policy:    opts.Policy,
-		})
-		if err != nil {
-			replEngine.StopCDCPoller()
-			if ownsDB {
-				_ = db.Close()
+		kp := opts.KeyPair
+		if kp == nil {
+			kp, err = secretstream.GenerateKeyPair()
+			if err != nil {
+				replEngine.StopCDCPoller()
+				if ownsDB {
+					_ = db.Close()
+				}
+				return nil, fmt.Errorf("failed to generate keypair: %w", err)
 			}
-			return nil, fmt.Errorf("failed to initialize swarm manager: %w", err)
 		}
-		if opts.Logger != nil {
-			swarmMgr.SetLogger(opts.Logger)
-		}
+		engine.keyPair = kp
 
-		swarmMgr.OnRawConnection(func(conn net.Conn, peer *hyperswarm.PeerConnection) {
-			go replicator.HandleConnection(conn)
-		})
-
-		if err := swarmMgr.Join(opts.SwarmTopic); err != nil {
-			replEngine.StopCDCPoller()
-			_ = swarmMgr.Close()
-			if ownsDB {
-				_ = db.Close()
-			}
-			return nil, fmt.Errorf("failed to join swarm topic: %w", err)
-		}
-
-		// Intra-LAN discovery is ALWAYS enabled: start background LAN discovery beacon broadcaster
-		routableDHT := internalp2p.NormalizeDHTAddr(swarmMgr.DHTAddr())
-		beaconCtx, beaconCancel := context.WithCancel(context.Background())
-		engine.beaconCancel = beaconCancel
-		beaconMsg := internalp2p.BeaconMessage{
-			Cluster: "sqlite-p2p",
-			Topic:   topicHex,
-			DHTAddr: routableDHT,
-			NodeID:  opts.NodeID,
-		}
-		_ = internalp2p.StartBeaconBroadcaster(beaconCtx, beaconMsg, beaconPort, 2500*time.Millisecond)
-
-		// Initialize Cross-LAN Nostr Discovery Client when CrossLANMode is "nostr" or "both"
-		if crossMode == config.CrossLANNostr || crossMode == config.CrossLANBoth {
-			announceInterval := time.Duration(opts.NostrRelay.EffectiveAnnounceIntervalSec()) * time.Second
-			if opts.NostrAnnounceInterval > 0 {
-				announceInterval = opts.NostrAnnounceInterval
-			}
-			timeout := time.Duration(opts.NostrRelay.EffectiveTimeoutSec()) * time.Second
-			advAddr := resolveAdvertiseEndpoint(opts.NostrRelay.AdvertiseAddr, routableDHT, swarmMgr.Port())
-
-			nostrClient, err := internalp2p.NewNostrDiscoveryClient(internalp2p.NostrDiscoveryOptions{
-				RelayURL:         opts.NostrRelay.URL,
-				Relays:           opts.NostrRelay.Relays,
-				APIKey:           opts.NostrRelay.APIKey,
-				NodeID:           opts.NodeID,
-				KeyPair:          swarmMgr.KeyPair(),
-				Topic:            opts.SwarmTopic,
-				Endpoints:        []string{advAddr},
-				AnnounceInterval: announceInterval,
-				Timeout:          timeout,
-				TLSSkipVerify:    opts.NostrRelay.TLSSkipVerify,
-				Policy:           engine.Policy,
-				DialPeer:         swarmMgr.ConnectDirect,
-				Logger:           opts.Logger,
+		if transportMode != config.TransportWSTunnel {
+			swarmMgr, err := internalp2p.NewSwarmManager(internalp2p.SwarmManagerOptions{
+				Port:      opts.SwarmPort,
+				Bootstrap: effectiveBootstrap,
+				KeyPair:   kp,
+				Policy:    opts.Policy,
 			})
 			if err != nil {
-				beaconCancel()
+				replEngine.StopCDCPoller()
+				if ownsDB {
+					_ = db.Close()
+				}
+				return nil, fmt.Errorf("failed to initialize swarm manager: %w", err)
+			}
+			if opts.Logger != nil {
+				swarmMgr.SetLogger(opts.Logger)
+			}
+
+			swarmMgr.OnRawConnection(func(conn net.Conn, peer *hyperswarm.PeerConnection) {
+				if transportMode == config.TransportHybrid && peer != nil && engine.hasActiveTunnelPeer(peer.RemotePublicKey) {
+					_ = conn.Close()
+					return
+				}
+				go replicator.HandleConnection(conn)
+			})
+
+			if err := swarmMgr.Join(opts.SwarmTopic); err != nil {
 				replEngine.StopCDCPoller()
 				_ = swarmMgr.Close()
 				if ownsDB {
 					_ = db.Close()
 				}
-				return nil, fmt.Errorf("failed to initialize nostr discovery client: %w", err)
+				return nil, fmt.Errorf("failed to join swarm topic: %w", err)
 			}
-			nostrClient.Start()
-			engine.crossLANDisc = nostrClient
-			engine.nostrDiscovery = nostrClient
+
+			// Intra-LAN discovery is ALWAYS enabled: start background LAN discovery beacon broadcaster
+			routableDHT := internalp2p.NormalizeDHTAddr(swarmMgr.DHTAddr())
+			beaconCtx, beaconCancel := context.WithCancel(context.Background())
+			engine.beaconCancel = beaconCancel
+			beaconMsg := internalp2p.BeaconMessage{
+				Cluster: "sqlite-p2p",
+				Topic:   topicHex,
+				DHTAddr: routableDHT,
+				NodeID:  opts.NodeID,
+			}
+			_ = internalp2p.StartBeaconBroadcaster(beaconCtx, beaconMsg, beaconPort, 2500*time.Millisecond)
+
+			// Initialize Cross-LAN Nostr Discovery Client when CrossLANMode is "nostr" or "both"
+			if crossMode == config.CrossLANNostr || crossMode == config.CrossLANBoth {
+				announceInterval := time.Duration(opts.NostrRelay.EffectiveAnnounceIntervalSec()) * time.Second
+				if opts.NostrAnnounceInterval > 0 {
+					announceInterval = opts.NostrAnnounceInterval
+				}
+				timeout := time.Duration(opts.NostrRelay.EffectiveTimeoutSec()) * time.Second
+				advAddr := resolveAdvertiseEndpoint(opts.NostrRelay.AdvertiseAddr, routableDHT, swarmMgr.Port())
+
+				nostrClient, err := internalp2p.NewNostrDiscoveryClient(internalp2p.NostrDiscoveryOptions{
+					RelayURL:         opts.NostrRelay.URL,
+					Relays:           opts.NostrRelay.Relays,
+					APIKey:           opts.NostrRelay.APIKey,
+					NodeID:           opts.NodeID,
+					KeyPair:          swarmMgr.KeyPair(),
+					Topic:            opts.SwarmTopic,
+					Endpoints:        []string{advAddr},
+					AnnounceInterval: announceInterval,
+					Timeout:          timeout,
+					TLSSkipVerify:    opts.NostrRelay.TLSSkipVerify,
+					Policy:           engine.Policy,
+					DialPeer:         swarmMgr.ConnectDirect,
+					Logger:           opts.Logger,
+				})
+				if err != nil {
+					beaconCancel()
+					replEngine.StopCDCPoller()
+					_ = swarmMgr.Close()
+					if ownsDB {
+						_ = db.Close()
+					}
+					return nil, fmt.Errorf("failed to initialize nostr discovery client: %w", err)
+				}
+				nostrClient.Start()
+				engine.crossLANDisc = nostrClient
+				engine.nostrDiscovery = nostrClient
+			}
+			engine.swarm = swarmMgr
 		}
 
 		engine.feed = feed
 		engine.replicator = replicator
 		engine.replEngine = replEngine
-		engine.swarm = swarmMgr
+
+		if transportMode == config.TransportWSTunnel || transportMode == config.TransportHybrid {
+			if opts.InProcessHub != nil {
+				closer, err := opts.InProcessHub.AttachLocalPeer(opts.SwarmTopic, kp.Public, engine.handleTunnelPeerConn)
+				if err != nil {
+					_ = engine.Close()
+					return nil, fmt.Errorf("failed to attach in-process tunnel hub: %w", err)
+				}
+				engine.inprocCloser = closer
+			} else if opts.WSTunnel != nil && strings.TrimSpace(opts.WSTunnel.TunnelURL) != "" {
+				wsClient, err := internalp2p.NewWSTunnelClient(internalp2p.WSTunnelClientOptions{
+					TunnelURL:        opts.WSTunnel.TunnelURL,
+					FallbackURLs:     opts.WSTunnel.FallbackURLs,
+					AuthToken:        opts.WSTunnel.AuthToken,
+					UseNIP42Auth:     opts.WSTunnel.UseNIP42Auth,
+					NodeID:           opts.NodeID,
+					Topic:            opts.SwarmTopic,
+					KeyPair:          kp,
+					PingInterval:     time.Duration(opts.WSTunnel.EffectivePingIntervalSec()) * time.Second,
+					ReconnectInitial: time.Duration(opts.WSTunnel.EffectiveReconnectInitialMs()) * time.Millisecond,
+					ReconnectMax:     time.Duration(opts.WSTunnel.EffectiveReconnectMaxMs()) * time.Millisecond,
+					MaxFrameBytes:    opts.WSTunnel.EffectiveMaxFrameBytes(),
+					OnPeerConn:       engine.handleTunnelPeerConn,
+					Logger:           opts.Logger,
+				})
+				if err != nil {
+					_ = engine.Close()
+					return nil, fmt.Errorf("failed to initialize ws tunnel client: %w", err)
+				}
+				wsClient.Start()
+				engine.wsClient = wsClient
+			}
+		}
 	}
 
 	return engine, nil
@@ -455,32 +525,140 @@ func (e *Engine) Policy() *policy.ReplicationPolicy {
 
 // SetPolicy dynamically sets the replication gating policy and evicts disallowed peers.
 func (e *Engine) SetPolicy(p *policy.ReplicationPolicy) {
-	e.mu.Lock()
-	defer e.mu.Unlock()
-	e.policy = p
-	if e.swarm != nil {
-		e.swarm.SetPolicy(p)
+	if p == nil {
+		p = policy.New(policy.ModeAllAllowed)
 	}
+	e.mu.Lock()
+	e.policy = p
+	swarm := e.swarm
+	e.mu.Unlock()
+	if swarm != nil {
+		swarm.SetPolicy(p)
+	}
+	_ = e.evictDisallowedTunnelPeers(p)
 }
 
 // DisconnectPeer terminates any active connection to the specified peer public key.
 func (e *Engine) DisconnectPeer(remotePK [32]byte) error {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
-	if e.swarm == nil {
-		return nil
+	swarm := e.swarm
+	e.mu.RUnlock()
+
+	var err error
+	if swarm != nil {
+		err = swarm.DisconnectPeer(remotePK)
 	}
-	return e.swarm.DisconnectPeer(remotePK)
+	e.tunnelMu.Lock()
+	tc := e.tunnelPeers[remotePK]
+	delete(e.tunnelPeers, remotePK)
+	e.tunnelMu.Unlock()
+	if tc != nil {
+		_ = tc.Close()
+	}
+	return err
 }
 
 // EvictDisallowed checks all currently connected peers against the active policy and disconnects disallowed peers.
 func (e *Engine) EvictDisallowed() int {
 	e.mu.RLock()
-	defer e.mu.RUnlock()
-	if e.swarm == nil {
+	swarm := e.swarm
+	e.mu.RUnlock()
+
+	count := 0
+	if swarm != nil {
+		count += swarm.EvictDisallowed()
+	}
+	count += e.evictDisallowedTunnelPeers(e.Policy())
+	return count
+}
+
+func (e *Engine) evictDisallowedTunnelPeers(pol *policy.ReplicationPolicy) int {
+	if pol == nil {
 		return 0
 	}
-	return e.swarm.EvictDisallowed()
+	e.tunnelMu.Lock()
+	var toClose []*secretstream.Conn
+	for pk, tc := range e.tunnelPeers {
+		if !pol.IsAllowed(pk) {
+			toClose = append(toClose, tc)
+			delete(e.tunnelPeers, pk)
+		}
+	}
+	e.tunnelMu.Unlock()
+	for _, tc := range toClose {
+		_ = tc.Close()
+	}
+	return len(toClose)
+}
+
+func (e *Engine) hasActiveTunnelPeer(remotePK [32]byte) bool {
+	e.tunnelMu.Lock()
+	defer e.tunnelMu.Unlock()
+	_, ok := e.tunnelPeers[remotePK]
+	return ok
+}
+
+func (e *Engine) hasActiveSwarmPeer(remotePK [32]byte) bool {
+	e.mu.RLock()
+	swarm := e.swarm
+	e.mu.RUnlock()
+	if swarm == nil || swarm.Swarm() == nil {
+		return false
+	}
+	for _, pc := range swarm.Swarm().Connections() {
+		if pc != nil && pc.RemotePublicKey == remotePK {
+			return true
+		}
+	}
+	return false
+}
+
+func (e *Engine) handleTunnelPeerConn(rawConn net.Conn, remotePK [32]byte) {
+	if pol := e.Policy(); pol != nil && !pol.IsAllowed(remotePK) {
+		_ = rawConn.Close()
+		return
+	}
+	if e.transportMode == config.TransportHybrid && e.hasActiveSwarmPeer(remotePK) {
+		_ = rawConn.Close()
+		return
+	}
+	if e.keyPair == nil || e.replicator == nil {
+		_ = rawConn.Close()
+		return
+	}
+
+	isInitiator := bytes.Compare(e.keyPair.Public[:], remotePK[:]) < 0
+	secConn, err := secretstream.Upgrade(rawConn, e.keyPair, isInitiator)
+	if err != nil {
+		_ = rawConn.Close()
+		return
+	}
+	authedPK := secConn.RemotePublicKey()
+	if pol := e.Policy(); pol != nil && !pol.IsAllowed(authedPK) {
+		_ = secConn.Close()
+		return
+	}
+	if e.transportMode == config.TransportHybrid && e.hasActiveSwarmPeer(authedPK) {
+		_ = secConn.Close()
+		return
+	}
+
+	e.tunnelMu.Lock()
+	if existing, ok := e.tunnelPeers[authedPK]; ok && existing != nil {
+		_ = existing.Close()
+	}
+	e.tunnelPeers[authedPK] = secConn
+	e.tunnelMu.Unlock()
+
+	defer func() {
+		e.tunnelMu.Lock()
+		if cur, ok := e.tunnelPeers[authedPK]; ok && cur == secConn {
+			delete(e.tunnelPeers, authedPK)
+		}
+		e.tunnelMu.Unlock()
+	}()
+
+	e.replicator.HandleConnection(secConn)
 }
 
 // Put writes or upserts a record into the repository and triggers changeset tracking.
@@ -543,6 +721,10 @@ func (e *Engine) Close() error {
 	e.replEngine = nil
 	swarm := e.swarm
 	e.swarm = nil
+	wsClient := e.wsClient
+	e.wsClient = nil
+	inprocCloser := e.inprocCloser
+	e.inprocCloser = nil
 	replicator := e.replicator
 	e.replicator = nil
 	var dbToClose *sql.DB
@@ -563,6 +745,21 @@ func (e *Engine) Close() error {
 	if replEngine != nil {
 		replEngine.StopCDCPoller()
 	}
+
+	if wsClient != nil {
+		_ = wsClient.Close()
+	}
+
+	if inprocCloser != nil {
+		_ = inprocCloser.Close()
+	}
+
+	e.tunnelMu.Lock()
+	for pk, tc := range e.tunnelPeers {
+		_ = tc.Close()
+		delete(e.tunnelPeers, pk)
+	}
+	e.tunnelMu.Unlock()
 
 	if swarm != nil {
 		_ = swarm.Close()

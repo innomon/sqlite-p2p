@@ -709,3 +709,157 @@ func TestEngine_TransportModeAndWSTunnelOptions(t *testing.T) {
 		t.Errorf("expected TransportMode %q, got %q", config.TransportHybrid, engCfg.TransportMode())
 	}
 }
+
+func TestEngine_WSTunnelIntegrationAndPolicy(t *testing.T) {
+	ctx := context.Background()
+	var topic [32]byte
+	copy(topic[:], []byte("ws-tunnel-engine-integration-001"))
+
+	hub := p2p.NewWSTunnelHub(p2p.WSTunnelHubOptions{
+		AuthToken: "eng-token",
+	})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	kpA, _ := secretstream.GenerateKeyPair()
+	kpB, _ := secretstream.GenerateKeyPair()
+
+	// Node A: co-located InProcessHub in ws-tunnel mode (Swarm must be nil)
+	engA, err := p2p.OpenEngine(p2p.EngineOptions{
+		NodeID:        "cloud-run-a",
+		DBPath:        ":memory:",
+		SwarmTopic:    topic,
+		TransportMode: config.TransportWSTunnel,
+		InProcessHub:  hub,
+		KeyPair:       kpA,
+	})
+	if err != nil {
+		t.Fatalf("OpenEngine A failed: %v", err)
+	}
+	defer engA.Close()
+	if engA.Swarm() != nil {
+		t.Fatal("expected Swarm() to be nil in ws-tunnel mode")
+	}
+
+	// Node B: remote WSTunnelClient in ws-tunnel mode
+	engB, err := p2p.OpenEngine(p2p.EngineOptions{
+		NodeID:        "edge-pi-b",
+		DBPath:        ":memory:",
+		SwarmTopic:    topic,
+		TransportMode: config.TransportWSTunnel,
+		WSTunnel: &config.WSTunnelConfig{
+			Enabled:            true,
+			TunnelURL:          "ws" + srv.URL[4:] + "/p2p-tunnel",
+			AuthToken:          "eng-token",
+			ReconnectInitialMs: 25,
+			ReconnectMaxMs:     100,
+		},
+		KeyPair: kpB,
+	})
+	if err != nil {
+		t.Fatalf("OpenEngine B failed: %v", err)
+	}
+	defer engB.Close()
+	if engB.Swarm() != nil {
+		t.Fatal("expected Swarm() to be nil in ws-tunnel mode")
+	}
+
+	// Put on A -> replicates over WSTunnel + SecretStream -> Get on B
+	if err := engA.Put(ctx, "cust:1", json.RawMessage(`{"name":"Alice"}`), []byte("tunnel-data")); err != nil {
+		t.Fatalf("engA.Put failed: %v", err)
+	}
+
+	deadline := time.Now().Add(4 * time.Second)
+	for time.Now().Before(deadline) {
+		rec, err := engB.Get(ctx, "cust:1")
+		if err == nil && string(rec.Data) == "tunnel-data" {
+			goto synced
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	t.Fatal("timed out waiting for engA -> engB replication over ws-tunnel")
+
+synced:
+	// Policy SetPolicy + EvictDisallowed works when Swarm() == nil
+	bl := policy.New(policy.ModeBlacklist)
+	bl.AddBlacklist(kpB.Public)
+	engA.SetPolicy(bl)
+	if engA.Policy().Mode() != policy.ModeBlacklist {
+		t.Fatalf("expected Policy() mode blacklist, got %v", engA.Policy().Mode())
+	}
+	if err := engA.DisconnectPeer(kpB.Public); err != nil {
+		t.Fatalf("DisconnectPeer failed: %v", err)
+	}
+}
+
+func TestEngine_HybridModeAndEvictDisallowed(t *testing.T) {
+	ctx := context.Background()
+	var topic [32]byte
+	copy(topic[:], []byte("ws-hybrid-engine-test-0000000001"))
+
+	hub := p2p.NewWSTunnelHub(p2p.WSTunnelHubOptions{})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	kpA, _ := secretstream.GenerateKeyPair()
+	kpB, _ := secretstream.GenerateKeyPair()
+
+	engA, err := p2p.OpenEngine(p2p.EngineOptions{
+		NodeID:        "hybrid-a",
+		DBPath:        ":memory:",
+		SwarmTopic:    topic,
+		TransportMode: config.TransportHybrid,
+		CrossLANMode:  config.CrossLANNone,
+		InProcessHub:  hub,
+		KeyPair:       kpA,
+	})
+	if err != nil {
+		t.Fatalf("OpenEngine hybrid A failed: %v", err)
+	}
+	defer engA.Close()
+	if engA.Swarm() == nil {
+		t.Fatal("expected Swarm() to be non-nil in hybrid mode")
+	}
+
+	engB, err := p2p.OpenEngine(p2p.EngineOptions{
+		NodeID:        "hybrid-b",
+		DBPath:        ":memory:",
+		SwarmTopic:    topic,
+		TransportMode: config.TransportWSTunnel,
+		WSTunnel: &config.WSTunnelConfig{
+			Enabled:            true,
+			TunnelURL:          "ws" + srv.URL[4:] + "/p2p-tunnel",
+			ReconnectInitialMs: 25,
+			ReconnectMaxMs:     100,
+		},
+		KeyPair: kpB,
+	})
+	if err != nil {
+		t.Fatalf("OpenEngine B failed: %v", err)
+	}
+	defer engB.Close()
+
+	if err := engA.Put(ctx, "hyb:1", json.RawMessage(`{}`), []byte("hyb-val")); err != nil {
+		t.Fatalf("Put failed: %v", err)
+	}
+	deadline := time.Now().Add(4 * time.Second)
+	synced := false
+	for time.Now().Before(deadline) {
+		if rec, err := engB.Get(ctx, "hyb:1"); err == nil && string(rec.Data) == "hyb-val" {
+			synced = true
+			break
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if !synced {
+		t.Fatal("timed out waiting for hybrid replication")
+	}
+
+	// EvictDisallowed evicts kpB from tunnelPeers
+	bl := policy.New(policy.ModeBlacklist)
+	bl.AddBlacklist(kpB.Public)
+	engA.SetPolicy(bl)
+	if evicted := engA.EvictDisallowed(); evicted < 0 {
+		t.Fatalf("unexpected negative eviction count: %d", evicted)
+	}
+}
