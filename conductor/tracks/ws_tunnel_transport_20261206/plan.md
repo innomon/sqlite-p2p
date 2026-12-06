@@ -36,7 +36,7 @@
     - [x] Wire `WSTunnelClient` / `InProcessHub` lifecycle, `secretstream.Upgrade` peer handler, policy enforcement, and hybrid deduplication into `pkg/p2p/engine.go`.
 - [x] Task: Conductor - User Manual Verification 'Phase 4: Outbound WSTunnelClient & Engine Integration' (Protocol in workflow.md)
 
-## Phase 5: End-to-End Verification, Tooling & Documentation
+## Phase 5: End-to-End Verification, Tooling & Documentation [checkpoint: 1d3a706]
 - [x] Task: Implement E2E test suite (`tests/ws_tunnel_e2e_test.go`) and verify coverage gates (156a458)
     - [x] Write E2E tests covering: (1) Swarm-disabled `TransportWSTunnel` relational + KV sync, (2) co-located `InProcessHub` + remote `WSTunnelClient` bidirectional sync + LWW resolution, (3) mid-sync forced disconnect & reconnect convergence, (4) simulated Cloud Run cold-start DB/feed wipe & recovery, and (5) unauthorized Bearer/NIP-42/blacklisted peer rejection.
     - [x] Run `CGO_ENABLED=0 go test -race -v -cover ./...` and confirm >80% coverage across new and modified packages.
@@ -44,4 +44,4 @@
     - [x] Document `/p2p-tunnel/{swarm_topic_hex}` and 66-byte binary framing in `docs/nostr-buzz-relay-protocol.yaml`.
     - [x] Document `TransportMode`, `ws-tunnel` / `hybrid`, and Cloud Run `--max-instances=1` / deterministic `NodeID` requirements in `README.md` and `ARCHITECTURE.md`.
     - [x] Add `ws-tunnel` / `hybrid` support to `cmd/e2e-replication`.
-- [ ] Task: Conductor - User Manual Verification 'Phase 5: End-to-End Verification, Tooling & Documentation' (Protocol in workflow.md)
+- [x] Task: Conductor - User Manual Verification 'Phase 5: End-to-End Verification, Tooling & Documentation' (Protocol in workflow.md)
