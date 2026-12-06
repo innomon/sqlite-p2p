@@ -454,3 +454,102 @@ func TestWSTunnelHub_AttachLocalPeerAndDuplicateReplacement(t *testing.T) {
 		t.Fatal("expected stale ws1 to be closed on duplicate PeerPubKey reconnect")
 	}
 }
+
+
+func TestWSTunnelClient_ConnectExchangeLeaveAndReconnect(t *testing.T) {
+	hub := NewWSTunnelHub(WSTunnelHubOptions{
+		AuthToken: "client-secret",
+	})
+	srv := httptest.NewServer(hub)
+	defer srv.Close()
+
+	var topic [32]byte
+	for i := range topic {
+		topic[i] = 0x22
+	}
+	kpA, _ := secretstream.GenerateKeyPair()
+	kpB, _ := secretstream.GenerateKeyPair()
+
+	peerACh := make(chan net.Conn, 4)
+	peerBCh := make(chan net.Conn, 4)
+
+	clientA, err := NewWSTunnelClient(WSTunnelClientOptions{
+		TunnelURL:        "ws" + strings.TrimPrefix(srv.URL, "http") + "/p2p-tunnel",
+		AuthToken:        "client-secret",
+		NodeID:           "node-a",
+		Topic:            topic,
+		KeyPair:          kpA,
+		PingInterval:     100 * time.Millisecond,
+		ReconnectInitial: 20 * time.Millisecond,
+		ReconnectMax:     100 * time.Millisecond,
+		OnPeerConn: func(conn net.Conn, remotePK [32]byte) {
+			if remotePK == kpB.Public {
+				peerACh <- conn
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWSTunnelClient A failed: %v", err)
+	}
+	clientA.Start()
+	defer clientA.Close()
+
+	// Client B uses primary dead URL + fallback valid URL to test fallback rotation
+	clientB, err := NewWSTunnelClient(WSTunnelClientOptions{
+		TunnelURL:        "ws://127.0.0.1:1/dead-endpoint",
+		FallbackURLs:     []string{"ws" + strings.TrimPrefix(srv.URL, "http") + "/p2p-tunnel"},
+		AuthToken:        "client-secret",
+		NodeID:           "node-b",
+		Topic:            topic,
+		KeyPair:          kpB,
+		PingInterval:     100 * time.Millisecond,
+		ReconnectInitial: 20 * time.Millisecond,
+		ReconnectMax:     100 * time.Millisecond,
+		OnPeerConn: func(conn net.Conn, remotePK [32]byte) {
+			if remotePK == kpA.Public {
+				peerBCh <- conn
+			}
+		},
+	})
+	if err != nil {
+		t.Fatalf("NewWSTunnelClient B failed: %v", err)
+	}
+	clientB.Start()
+	defer clientB.Close()
+
+	var connA, connB net.Conn
+	select {
+	case connA = <-peerACh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for clientA OnPeerConn")
+	}
+	select {
+	case connB = <-peerBCh:
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for clientB OnPeerConn")
+	}
+
+	if _, err := connA.Write([]byte("ping-over-ws-client")); err != nil {
+		t.Fatalf("connA.Write failed: %v", err)
+	}
+	buf := make([]byte, 64)
+	_ = connB.SetReadDeadline(time.Now().Add(2 * time.Second))
+	n, err := connB.Read(buf)
+	if err != nil || string(buf[:n]) != "ping-over-ws-client" {
+		t.Fatalf("connB.Read got %q (err=%v)", buf[:n], err)
+	}
+
+	// Simulate forced disconnect on hub -> clientA & clientB reconnect automatically
+	hub.mu.RLock()
+	for _, s := range hub.topics[topic] {
+		s.close()
+	}
+	hub.mu.RUnlock()
+
+	select {
+	case connA2 := <-peerACh:
+		_ = connA2.Close()
+	case <-time.After(3 * time.Second):
+		t.Fatal("timed out waiting for clientA reconnect")
+	}
+}
