@@ -102,7 +102,6 @@ func TestTunnelFrameBoundsAndValidation(t *testing.T) {
 	}
 }
 
-
 func TestTunnelConn_ReadWritePartialAndClose(t *testing.T) {
 	var localPK, remotePK [32]byte
 	localPK[0] = 0xAA
@@ -205,7 +204,6 @@ func TestTunnelConn_DeadlinesAndOverflow(t *testing.T) {
 	}
 }
 
-
 func TestWSTunnelHub_ValidationAuthAndAntiSpoofing(t *testing.T) {
 	hub := NewWSTunnelHub(WSTunnelHubOptions{
 		AuthToken: "secret-bearer",
@@ -233,7 +231,7 @@ func TestWSTunnelHub_ValidationAuthAndAntiSpoofing(t *testing.T) {
 
 	// 2. Bad Bearer token returns 401
 	badHdr := http.Header{
-		"Authorization":    []string{"Bearer wrong-token"},
+		"Authorization":     []string{"Bearer wrong-token"},
 		"X-P2P-Peer-PubKey": []string{hex.EncodeToString(kpA.Public[:])},
 	}
 	_, httpResp, err := websocket.DefaultDialer.Dial(wsURL, badHdr)
@@ -246,11 +244,11 @@ func TestWSTunnelHub_ValidationAuthAndAntiSpoofing(t *testing.T) {
 
 	// 3. Valid Bearer connects and routes FrameStreamData, dropping spoofed SrcPubKey
 	hdrA := http.Header{
-		"Authorization":    []string{"Bearer secret-bearer"},
+		"Authorization":     []string{"Bearer secret-bearer"},
 		"X-P2P-Peer-PubKey": []string{hex.EncodeToString(kpA.Public[:])},
 	}
 	hdrB := http.Header{
-		"Authorization":    []string{"Bearer secret-bearer"},
+		"Authorization":     []string{"Bearer secret-bearer"},
 		"X-P2P-Peer-PubKey": []string{hex.EncodeToString(kpB.Public[:])},
 	}
 	connA, _, err := websocket.DefaultDialer.Dial(wsURL, hdrA)
@@ -367,7 +365,6 @@ func TestWSTunnelHub_NIP42Auth(t *testing.T) {
 	}
 }
 
-
 func TestWSTunnelHub_AttachLocalPeerAndDuplicateReplacement(t *testing.T) {
 	hub := NewWSTunnelHub(WSTunnelHubOptions{})
 	srv := httptest.NewServer(hub)
@@ -454,7 +451,6 @@ func TestWSTunnelHub_AttachLocalPeerAndDuplicateReplacement(t *testing.T) {
 		t.Fatal("expected stale ws1 to be closed on duplicate PeerPubKey reconnect")
 	}
 }
-
 
 func TestWSTunnelClient_ConnectExchangeLeaveAndReconnect(t *testing.T) {
 	hub := NewWSTunnelHub(WSTunnelHubOptions{

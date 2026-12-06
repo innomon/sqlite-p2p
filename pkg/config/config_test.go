@@ -6,8 +6,8 @@ import (
 	"strings"
 	"testing"
 
-	"sqlite-p2p/pkg/config"
 	"go-pear/pkg/policy"
+	"sqlite-p2p/pkg/config"
 )
 
 func TestLoadConfigJSON(t *testing.T) {
@@ -232,7 +232,6 @@ func TestCrossLANModeDefaultsAndValidation(t *testing.T) {
 		t.Fatalf("expected valid 'none' mode config, got: %v", err)
 	}
 }
-
 
 func TestTransportModeAndWSTunnelConfig(t *testing.T) {
 	jsonStr := `{

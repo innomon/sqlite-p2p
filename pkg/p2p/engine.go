@@ -44,18 +44,18 @@ type TunnelHub interface {
 
 // EngineOptions configures the decentralized sqlite-p2p engine.
 type EngineOptions struct {
-	NodeID            string
-	DBPath            string
-	DB                *sql.DB
-	DefaultTable      string
-	IncludeTables     []string
-	ExcludeTables     []string
-	CDCInterval       time.Duration
-	EnableWAL         bool
-	EnableCrypto      bool
-	SwarmTopic        [32]byte
-	SwarmPort         int
-	BeaconPort        int
+	NodeID                string
+	DBPath                string
+	DB                    *sql.DB
+	DefaultTable          string
+	IncludeTables         []string
+	ExcludeTables         []string
+	CDCInterval           time.Duration
+	EnableWAL             bool
+	EnableCrypto          bool
+	SwarmTopic            [32]byte
+	SwarmPort             int
+	BeaconPort            int
 	CrossLANMode          config.CrossLANMode
 	TransportMode         config.TransportMode
 	Bootstrap             []string
@@ -64,9 +64,9 @@ type EngineOptions struct {
 	InProcessHub          TunnelHub
 	NostrAnnounceInterval time.Duration
 	KeyPair               *secretstream.KeyPair
-	Policy            *policy.ReplicationPolicy
-	KeyRegistry       *crypto.KeyRegistry
-	Logger            *slog.Logger
+	Policy                *policy.ReplicationPolicy
+	KeyRegistry           *crypto.KeyRegistry
+	Logger                *slog.Logger
 }
 
 func resolveAdvertiseEndpoint(advertiseAddr, fallbackDHTAddr string, actualPort int) string {
@@ -87,13 +87,13 @@ func resolveAdvertiseEndpoint(advertiseAddr, fallbackDHTAddr string, actualPort 
 // Engine encapsulates the pure Go SQLite storage, cryptographic security,
 // and Pear/Holepunch P2P replication mesh.
 type Engine struct {
-	db            *sql.DB
-	ownsDB        bool
-	repo          *store.Repository
-	tracker       *store.ChangesetTracker
-	replEngine    *internalp2p.ReplicationEngine
-	feed          *internalp2p.ChangesetFeed
-	replicator    *internalp2p.Replicator
+	db             *sql.DB
+	ownsDB         bool
+	repo           *store.Repository
+	tracker        *store.ChangesetTracker
+	replEngine     *internalp2p.ReplicationEngine
+	feed           *internalp2p.ChangesetFeed
+	replicator     *internalp2p.Replicator
 	swarm          *internalp2p.SwarmManager
 	wsClient       *internalp2p.WSTunnelClient
 	inprocCloser   io.Closer

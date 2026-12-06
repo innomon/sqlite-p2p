@@ -644,8 +644,6 @@ func TestEngine_CrossLANModeValidationAndModes(t *testing.T) {
 	defer engBoth.Close()
 }
 
-
-
 type stubTunnelHub struct {
 	attached bool
 }
