@@ -4,6 +4,8 @@ import (
 	"context"
 	"encoding/hex"
 	"encoding/json"
+	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -643,3 +645,67 @@ func TestEngine_CrossLANModeValidationAndModes(t *testing.T) {
 }
 
 
+
+type stubTunnelHub struct {
+	attached bool
+}
+
+func (s *stubTunnelHub) AttachLocalPeer(topic [32]byte, pubKey [32]byte, onPeer func(conn net.Conn, remotePK [32]byte)) (io.Closer, error) {
+	s.attached = true
+	return io.NopCloser(nil), nil
+}
+
+func TestEngine_TransportModeAndWSTunnelOptions(t *testing.T) {
+	// Missing TunnelURL and nil InProcessHub in ws-tunnel mode must fail validation
+	_, err := p2p.OpenEngine(p2p.EngineOptions{
+		DBPath:        ":memory:",
+		TransportMode: config.TransportWSTunnel,
+	})
+	if err == nil {
+		t.Fatal("expected error when TransportMode is ws-tunnel without TunnelURL or InProcessHub")
+	}
+
+	// Invalid TransportMode must fail validation even with InProcessHub
+	_, err = p2p.OpenEngine(p2p.EngineOptions{
+		DBPath:        ":memory:",
+		TransportMode: config.TransportMode("invalid"),
+		InProcessHub:  &stubTunnelHub{},
+	})
+	if err == nil {
+		t.Fatal("expected error for invalid TransportMode")
+	}
+
+	// InProcessHub satisfies validation without TunnelURL
+	hub := &stubTunnelHub{}
+	eng, err := p2p.OpenEngine(p2p.EngineOptions{
+		DBPath:        ":memory:",
+		TransportMode: config.TransportWSTunnel,
+		InProcessHub:  hub,
+	})
+	if err != nil {
+		t.Fatalf("expected OpenEngine with InProcessHub to succeed, got: %v", err)
+	}
+	defer eng.Close()
+	if eng.TransportMode() != config.TransportWSTunnel {
+		t.Errorf("expected TransportMode %q, got %q", config.TransportWSTunnel, eng.TransportMode())
+	}
+
+	// OpenEngineFromNodeConfig wires TransportMode and WSTunnel
+	cfg := &config.NodeConfig{
+		NodeID:        "cfg-ws-node",
+		DBPath:        ":memory:",
+		TransportMode: config.TransportHybrid,
+		WSTunnel: &config.WSTunnelConfig{
+			Enabled:   true,
+			TunnelURL: "wss://nyay.info/p2p-tunnel",
+		},
+	}
+	engCfg, err := p2p.OpenEngineFromNodeConfig(cfg)
+	if err != nil {
+		t.Fatalf("OpenEngineFromNodeConfig failed: %v", err)
+	}
+	defer engCfg.Close()
+	if engCfg.TransportMode() != config.TransportHybrid {
+		t.Errorf("expected TransportMode %q, got %q", config.TransportHybrid, engCfg.TransportMode())
+	}
+}

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"log/slog"
 	"net"
 	"strconv"
@@ -23,6 +24,12 @@ import (
 	"sqlite-p2p/pkg/config"
 )
 
+// TunnelHub allows a co-located server (e.g., Cloud Run binary hosting Buzz Relay)
+// to attach an Engine directly in-memory without opening an external WebSocket.
+type TunnelHub interface {
+	AttachLocalPeer(topic [32]byte, pubKey [32]byte, onPeer func(conn net.Conn, remotePK [32]byte)) (io.Closer, error)
+}
+
 // EngineOptions configures the decentralized sqlite-p2p engine.
 type EngineOptions struct {
 	NodeID            string
@@ -38,8 +45,11 @@ type EngineOptions struct {
 	SwarmPort         int
 	BeaconPort        int
 	CrossLANMode          config.CrossLANMode
+	TransportMode         config.TransportMode
 	Bootstrap             []string
 	NostrRelay            *config.NostrRelayConfig
+	WSTunnel              *config.WSTunnelConfig
+	InProcessHub          TunnelHub
 	NostrAnnounceInterval time.Duration
 	KeyPair               *secretstream.KeyPair
 	Policy            *policy.ReplicationPolicy
@@ -76,6 +86,7 @@ type Engine struct {
 	crossLANDisc   internalp2p.CrossLANDiscoveryClient
 	nostrDiscovery *internalp2p.NostrDiscoveryClient
 	crossLANMode   config.CrossLANMode
+	transportMode  config.TransportMode
 	policy        *policy.ReplicationPolicy
 	keys          *crypto.KeyRegistry
 	beaconCancel  context.CancelFunc
@@ -122,8 +133,14 @@ func OpenEngine(opts EngineOptions) (*Engine, error) {
 	tracker := store.NewChangesetTracker(repo)
 
 	modeCfg := &config.NodeConfig{
-		CrossLANMode: opts.CrossLANMode,
-		NostrRelay:   opts.NostrRelay,
+		CrossLANMode:  opts.CrossLANMode,
+		TransportMode: opts.TransportMode,
+		NostrRelay:    opts.NostrRelay,
+		WSTunnel:      opts.WSTunnel,
+	}
+	if opts.InProcessHub != nil && (modeCfg.WSTunnel == nil || strings.TrimSpace(modeCfg.WSTunnel.TunnelURL) == "") {
+		// InProcessHub satisfies tunnel endpoint requirement without an external URL.
+		modeCfg.WSTunnel = &config.WSTunnelConfig{Enabled: true, TunnelURL: "inproc://hub"}
 	}
 	if err := modeCfg.Validate(); err != nil {
 		if ownsDB {
@@ -132,16 +149,18 @@ func OpenEngine(opts EngineOptions) (*Engine, error) {
 		return nil, err
 	}
 	crossMode := modeCfg.EffectiveCrossLANMode()
+	transportMode := modeCfg.EffectiveTransportMode()
 
 	engine := &Engine{
-		db:           db,
-		ownsDB:       ownsDB,
-		repo:         repo,
-		tracker:      tracker,
-		keys:         keys,
-		logger:       opts.Logger,
-		policy:       opts.Policy,
-		crossLANMode: crossMode,
+		db:            db,
+		ownsDB:        ownsDB,
+		repo:          repo,
+		tracker:       tracker,
+		keys:          keys,
+		logger:        opts.Logger,
+		policy:        opts.Policy,
+		crossLANMode:  crossMode,
+		transportMode: transportMode,
 	}
 
 	// Initialize P2P replication if a cluster topic is specified
@@ -331,8 +350,10 @@ func OpenEngineFromNodeConfig(cfg *config.NodeConfig) (*Engine, error) {
 		SwarmTopic:    topic,
 		SwarmPort:     cfg.SwarmPort,
 		CrossLANMode:  cfg.EffectiveCrossLANMode(),
+		TransportMode: cfg.EffectiveTransportMode(),
 		Bootstrap:     bootstrap,
 		NostrRelay:    cfg.NostrRelay,
+		WSTunnel:      cfg.WSTunnel,
 		Policy:        pol,
 	}
 
@@ -415,6 +436,11 @@ func (e *Engine) NostrDiscovery() *internalp2p.NostrDiscoveryClient {
 // CrossLANMode returns the effective cross-LAN discovery mode configured for the Engine.
 func (e *Engine) CrossLANMode() config.CrossLANMode {
 	return e.crossLANMode
+}
+
+// TransportMode returns the effective replication transport mode configured for the Engine.
+func (e *Engine) TransportMode() config.TransportMode {
+	return e.transportMode
 }
 
 // Policy returns the active replication gating policy.
