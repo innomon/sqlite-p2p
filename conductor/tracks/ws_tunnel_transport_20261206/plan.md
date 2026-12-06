@@ -1,10 +1,10 @@
 # Implementation Plan: Full WebSocket Data Tunneling for `sqlite-p2p`
 
 ## Phase 1: Configuration & Engine Options (`pkg/config`, `pkg/p2p`)
-- [ ] Task: Add `TransportMode` and `WSTunnelConfig` to `pkg/config/config.go`
-    - [ ] Write failing unit tests in `pkg/config/config_test.go` for `TransportMode` defaults (`""` -> `"swarm"`), `WSTunnelConfig` defaults (`PingIntervalSec=25`, `ReconnectInitialMs=500`, `ReconnectMaxMs=30000`, `MaxFrameBytes=4MiB`), and `NodeConfig.Validate()` error cases.
-    - [ ] Implement `TransportMode` constants (`TransportSwarm`, `TransportWSTunnel`, `TransportHybrid`), `WSTunnelConfig` struct, `EffectiveTransportMode()`, default normalization, and `Validate()` updates in `pkg/config/config.go` to pass tests.
-- [ ] Task: Expose `TransportMode`, `WSTunnel`, and `InProcessHub` in `pkg/p2p/engine.go`
+- [x] Task: Add `TransportMode` and `WSTunnelConfig` to `pkg/config/config.go` (d33522a)
+    - [x] Write failing unit tests in `pkg/config/config_test.go` for `TransportMode` defaults (`""` -> `"swarm"`), `WSTunnelConfig` defaults (`PingIntervalSec=25`, `ReconnectInitialMs=500`, `ReconnectMaxMs=30000`, `MaxFrameBytes=4MiB`), and `NodeConfig.Validate()` error cases.
+    - [x] Implement `TransportMode` constants (`TransportSwarm`, `TransportWSTunnel`, `TransportHybrid`), `WSTunnelConfig` struct, `EffectiveTransportMode()`, default normalization, and `Validate()` updates in `pkg/config/config.go` to pass tests.
+- [~] Task: Expose `TransportMode`, `WSTunnel`, and `InProcessHub` in `pkg/p2p/engine.go`
     - [ ] Write failing tests in `pkg/p2p/engine_test.go` verifying `EngineOptions` validation (allowing `InProcessHub != nil` without `TunnelURL`) and `OpenEngineFromNodeConfig` mapping.
     - [ ] Add `TransportMode`, `WSTunnel *config.WSTunnelConfig`, and `InProcessHub` (narrow interface) to `EngineOptions` and wire them in `OpenEngine` / `OpenEngineFromNodeConfig`.
 - [ ] Task: Conductor - User Manual Verification 'Phase 1: Configuration & Engine Options' (Protocol in workflow.md)
