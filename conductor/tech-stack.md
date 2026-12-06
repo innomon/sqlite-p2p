@@ -18,6 +18,7 @@
   - **Configurable Cross-LAN Discovery & Buzz Nostr Relay (`wss://`)**: Always-on intra-LAN UDP broadcast beacon discovery (`DefaultBeaconPort = 49736`) paired with a pluggable `CrossLANDiscoveryClient` interface and configurable cross-LAN discovery (`cross_lan_mode`: `dht`, `nostr`, `both`, `none`) supporting both HyperDHT seed nodes (`cmd/dht-seed`) and a Nostr `wss://` Relay over HTTPS (NIP-01, NIP-09, NIP-33 `kind: 30078`, NIP-40 expiration, NIP-42 `AUTH`) with BIP-340 `secp256k1` Schnorr signatures and `ed25519` Swarm identity binding.
   - **Autobase**: Multi-writer consensus, vector clock tracking, and causal linearization of peer changeset streams.
   - **Replication Gating & Access Control (`go-pear/pkg/policy`)**: Thread-safe dynamic peer authorization engine supporting `all`, `whitelist`, and `blacklist` modes with real-time peer eviction and JSON configuration file persistence.
+  - **WebSocket Data Tunneling (`transport_mode`: `swarm`, `ws-tunnel`, `hybrid`)**: `github.com/gorilla/websocket` binary framing (`66-byte` header + `TunnelConn` `net.Conn` adapter), `WSTunnelHub` (`/p2p-tunnel/{swarm_topic_hex}` with Bearer/NIP-42 auth & `InProcessHub` attachment), and `WSTunnelClient` with `secretstream.Upgrade` end-to-end encryption.
 
 ## 4. CLI & Configuration Framework
 - **Command Architecture**: Handcrafted command/subcommand dispatch registry (strictly no `spf13/cobra` or `pflag`).
