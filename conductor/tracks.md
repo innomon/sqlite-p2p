@@ -31,5 +31,5 @@ All completed tracks have been archived to [conductor/archive/](./archive/).
 
 ---
 
-- [ ] **Track: Implement Full WebSocket Data Tunneling (ws-tunnel / hybrid transport modes and embeddable WSTunnelHub) per sqlite-p2p-websocket-tunneling-spec.md**
+- [x] **Track: Implement Full WebSocket Data Tunneling (ws-tunnel / hybrid transport modes and embeddable WSTunnelHub) per sqlite-p2p-websocket-tunneling-spec.md**
 *Link: [./tracks/ws_tunnel_transport_20261206/](./tracks/ws_tunnel_transport_20261206/)*
