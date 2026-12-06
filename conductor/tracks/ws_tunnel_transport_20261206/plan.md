@@ -9,17 +9,17 @@
     - [x] Add `TransportMode`, `WSTunnel *config.WSTunnelConfig`, and `InProcessHub` (narrow interface) to `EngineOptions` and wire them in `OpenEngine` / `OpenEngineFromNodeConfig`.
 - [x] Task: Conductor - User Manual Verification 'Phase 1: Configuration & Engine Options' (Protocol in workflow.md)
 
-## Phase 2: Binary Framing & `TunnelConn` (`internal/p2p/ws_conn.go`)
+## Phase 2: Binary Framing & `TunnelConn` (`internal/p2p/ws_conn.go`) [checkpoint: 2242846]
 - [x] Task: Implement 66-byte binary frame encoder/decoder (8df0b15)
     - [x] Write failing unit tests in `internal/p2p/ws_transport_test.go` covering round-trip encode/decode for `FramePeerAnnounce` (`0x01`), `FrameStreamData` (`0x02`), `FramePeerLeave` (`0x03`), `FrameNIP42Challenge` (`0x04`), `FrameNIP42Response` (`0x05`), invalid version/length rejection, and `MaxFrameBytes` overflow enforcement.
     - [x] Implement 66-byte header codec (`Version | MsgType | SrcPubKey | DstPubKey | Payload`) in `internal/p2p/ws_conn.go`.
 - [x] Task: Implement `TunnelConn` (`net.Conn`) with bounded queues and deadlines (a1e60f0)
     - [x] Write failing unit tests in `internal/p2p/ws_transport_test.go` for partial `Read` buffering, concurrent `Read`/`Write`/`Close`, `SetDeadline`/`SetReadDeadline`/`SetWriteDeadline` timeouts, blocking `Write` backpressure, and inbound queue overflow eviction.
     - [x] Implement `TunnelConn` satisfying `net.Conn` in `internal/p2p/ws_conn.go` and verify `go test -race ./internal/p2p/...`.
-- [ ] Task: Conductor - User Manual Verification 'Phase 2: Binary Framing & TunnelConn' (Protocol in workflow.md)
+- [x] Task: Conductor - User Manual Verification 'Phase 2: Binary Framing & TunnelConn' (Protocol in workflow.md)
 
 ## Phase 3: Embeddable `WSTunnelHub` & `InProcessHub` (`internal/p2p/ws_relay_hub.go`)
-- [ ] Task: Implement `WSTunnelHub` HTTP handler, authentication, and anti-spoofing
+- [~] Task: Implement `WSTunnelHub` HTTP handler, authentication, and anti-spoofing
     - [ ] Write failing tests in `internal/p2p/ws_transport_test.go` for `/p2p-tunnel/{swarm_topic_hex}` validation (`HTTP 400` on invalid topic), `Authorization: Bearer` rejection/acceptance, optional NIP-42 `kind: 22242` challenge-response, and dropping frames whose `SrcPubKey` mismatches `X-P2P-Peer-PubKey`.
     - [ ] Implement `WSTunnelHub.ServeHTTP` using `github.com/gorilla/websocket` in `internal/p2p/ws_relay_hub.go`.
 - [ ] Task: Implement `AttachLocalPeer` and duplicate-peer session replacement
